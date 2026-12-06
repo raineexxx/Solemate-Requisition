@@ -23,7 +23,7 @@ namespace SolemateKicks
         private PurchaseOrdersPanel pnlOrders;
         private QuotationsPanel pnlQuotes;
         private SuppliersPanel pnlSuppliers;
-        private Button btnTabPr, btnTabQuotes, btnTabOrders, btnTabSuppliers;
+        private Button btnTabPr, btnTabOrders, btnTabQuotes, btnTabSuppliers;
 
         public PurchasingForm()
         {
@@ -69,7 +69,7 @@ namespace SolemateKicks
 
         private Control BuildHeader()
         {
-            Panel header = Theme.MakeHeader("Purchasing", "Purchase requisitions, quotations, purchase orders and suppliers");
+            Panel header = Theme.MakeHeader("Purchasing", "Purchase requisitions, purchase orders, supplier prices and suppliers");
 
             Panel rightBox = new Panel { Dock = DockStyle.Right, Width = 430, BackColor = Theme.Red };
 
@@ -107,13 +107,13 @@ namespace SolemateKicks
             };
 
             btnTabPr = Theme.MakeButton("PURCHASE REQUISITIONS", 250, true, OnTabPr);
-            btnTabQuotes = Theme.MakeButton("QUOTATIONS", 150, false, OnTabQuotes);
             btnTabOrders = Theme.MakeButton("PURCHASE ORDERS", 190, false, OnTabOrders);
+            btnTabQuotes = Theme.MakeButton("QUOTATIONS", 150, false, OnTabQuotes);
             btnTabSuppliers = Theme.MakeButton("SUPPLIERS", 150, false, OnTabSuppliers);
 
             flow.Controls.Add(btnTabPr);
-            flow.Controls.Add(btnTabQuotes);
             flow.Controls.Add(btnTabOrders);
+            flow.Controls.Add(btnTabQuotes);
             flow.Controls.Add(btnTabSuppliers);
             foreach (Control c in flow.Controls) c.Margin = new Padding(4, 0, 4, 0);
             return flow;
@@ -132,7 +132,7 @@ namespace SolemateKicks
             pnlSuppliers.Visible = false;
 
             // after a purchase order is created, show the PURCHASE ORDERS tab
-            pnlPr.OrderCreated += OnOrderCreated;
+            pnlPr.OrderCreated += delegate { ShowTab(1); };
 
             host.Controls.Add(pnlPr);
             host.Controls.Add(pnlOrders);
@@ -147,24 +147,19 @@ namespace SolemateKicks
         private void ShowTab(int tab)
         {
             pnlPr.Visible = tab == 0;
-            pnlQuotes.Visible = tab == 1;
-            pnlOrders.Visible = tab == 2;
+            pnlOrders.Visible = tab == 1;
+            pnlQuotes.Visible = tab == 2;
             pnlSuppliers.Visible = tab == 3;
 
             Theme.StyleButton(btnTabPr, tab == 0);
-            Theme.StyleButton(btnTabQuotes, tab == 1);
-            Theme.StyleButton(btnTabOrders, tab == 2);
+            Theme.StyleButton(btnTabOrders, tab == 1);
+            Theme.StyleButton(btnTabQuotes, tab == 2);
             Theme.StyleButton(btnTabSuppliers, tab == 3);
 
             if (tab == 0) pnlPr.LoadData();
-            else if (tab == 1) pnlQuotes.LoadData();
-            else if (tab == 2) pnlOrders.LoadData();
+            else if (tab == 1) pnlOrders.LoadData();
+            else if (tab == 2) pnlQuotes.LoadData();
             else pnlSuppliers.LoadData();
-        }
-
-        private void OnOrderCreated(object sender, EventArgs e)
-        {
-            ShowTab(2);
         }
 
         private void OnTabPr(object sender, EventArgs e)
@@ -172,12 +167,12 @@ namespace SolemateKicks
             ShowTab(0);
         }
 
-        private void OnTabQuotes(object sender, EventArgs e)
+        private void OnTabOrders(object sender, EventArgs e)
         {
             ShowTab(1);
         }
 
-        private void OnTabOrders(object sender, EventArgs e)
+        private void OnTabQuotes(object sender, EventArgs e)
         {
             ShowTab(2);
         }
@@ -203,6 +198,7 @@ namespace SolemateKicks
     {
         private readonly AppUser _user = Session.CurrentUser;
         private readonly bool _isHead;
+        private readonly bool _isManager;
 
         private DataGridView grid;
 
@@ -212,6 +208,7 @@ namespace SolemateKicks
         public PurchaseRequisitionsPanel()
         {
             _isHead = _user != null && _user.Role == Roles.Head;
+            _isManager = _user != null && _user.Role == Roles.Manager;
 
             Dock = DockStyle.Fill;
             BackColor = Theme.Canvas;
@@ -254,6 +251,11 @@ namespace SolemateKicks
             };
 
             flow.Controls.Add(Theme.MakeButton("VIEW ITEMS", 120, false, OnViewItems));
+            if (_isManager)
+            {
+                flow.Controls.Add(Theme.MakeButton("RESERVE STOCK", 150, true, OnReserveStock));
+                flow.Controls.Add(Theme.MakeButton("RELEASE TO BRANCH", 180, false, OnReserveStock));
+            }
             if (_isHead)
             {
                 flow.Controls.Add(Theme.MakeButton("APPROVE BUDGET", 170, true, OnApprove));
@@ -275,6 +277,8 @@ namespace SolemateKicks
                 BackColor = Theme.Canvas,
                 Text = _isHead
                     ? "Only the shortage is purchased. Approve the budget (or hold it with a reason), then compare the suppliers and create the purchase order."
+                    : _isManager
+                    ? "Reserve free pairs, then release them to the branch. A purchase requisition is created only for the shortage. The request closes when every approved line has been released."
                     : "Purchase requisitions are created for the shortage of approved requisitions. The Head approves the budget."
             };
         }
@@ -296,16 +300,11 @@ namespace SolemateKicks
             Theme.AddColumn(grid, "colNote", "NOTE", "ReviewNote", 20);
 
             grid.CellFormatting += OnCellFormatting;
-            grid.CellDoubleClick += OnGridDoubleClick;
+            grid.CellDoubleClick += delegate (object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) OnViewItems(null, EventArgs.Empty); };
 
             card.Controls.Add(grid);
             card.Controls.Add(Theme.MakeSectionTitle("Purchase requisitions"));
             return card;
-        }
-
-        private void OnGridDoubleClick(object sender, DataGridViewCellEventArgs e)
-        {
-            if (e.RowIndex >= 0) OnViewItems(null, EventArgs.Empty);
         }
 
         private void OnCellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
@@ -373,6 +372,14 @@ namespace SolemateKicks
             LoadData();
         }
 
+        // Reserve uses usp_IssReserve. A second copy of that math would count the same pairs twice.
+        private void OnReserveStock(object sender, EventArgs e)
+        {
+            using (ReserveStockDialog dlg = new ReserveStockDialog(_user))
+                dlg.ShowDialog(this);
+            LoadData();
+        }
+
         private void OnViewItems(object sender, EventArgs e)
         {
             PurchaseRequisitionRow pr = NeedSelection();
@@ -415,7 +422,7 @@ namespace SolemateKicks
 
             string msg = pr.EstimatedBudget.HasValue
                 ? "Approve the budget of PHP " + pr.EstimatedBudget.Value.ToString("N2") + " (lowest complete supplier quotation) for " + pr.PrNo + "?"
-                : "No supplier has a price for every item yet, so there is no budget figure.\r\nAdd the supplier prices in the SUPPLIERS tab, or approve anyway?";
+                : "No supplier has a price for every item yet, so there is no budget figure.\r\nAdd the supplier prices in the QUOTATIONS tab, or approve anyway?";
 
             if (MessageBox.Show(this, msg, "Approve purchase", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
@@ -473,7 +480,7 @@ namespace SolemateKicks
                 List<QuoteRow> quotes = PurchasingService.GetQuotes(pr.PrId);
                 if (quotes.Count == 0)
                 {
-                    MessageBox.Show(this, "There are no suppliers yet. Open the SUPPLIERS tab and add them (with their prices) first.",
+                    MessageBox.Show(this, "There are no suppliers yet. Open the SUPPLIERS tab to add them, then enter their prices in the QUOTATIONS tab.",
                         "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -497,6 +504,154 @@ namespace SolemateKicks
         private void ShowError(Exception ex)
         {
             MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    /// <summary>
+    /// Picks an approved requisition. Reserve and release both go through PurchasingService,
+    /// which calls the single reserve procedure and the single release procedure.
+    /// </summary>
+    public class ReserveStockDialog : Form
+    {
+        private readonly AppUser _user;
+        private DataGridView grid;
+
+        public ReserveStockDialog(AppUser user)
+        {
+            _user = user;
+            Text = "Reserve stock";
+            ClientSize = new Size(860, 460);
+            MinimumSize = new Size(700, 380);
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Canvas;
+            Font = Theme.FontBody;
+            ShowInTaskbar = false;
+
+            Label hint = new Label
+            {
+                Text = "Reserve holds free stock. Release sends those pairs to the branch and drops central stock. A line already issued or already released is refused.",
+                Dock = DockStyle.Top,
+                Height = 44,
+                Padding = new Padding(12, 10, 12, 0),
+                Font = Theme.FontBold,
+                ForeColor = Theme.Ink
+            };
+
+            grid = new DataGridView();
+            Theme.StyleGrid(grid);
+            Theme.AddColumn(grid, "rRef", "REQUISITION", "RefNo", 18f);
+            Theme.AddColumn(grid, "rBranch", "BRANCH", "Branch", 16f);
+            Theme.AddColumn(grid, "rDate", "DATE", "DateCreated", 18f, "yyyy-MM-dd HH:mm");
+            Theme.AddColumn(grid, "rBy", "REQUESTED BY", "RequestedBy", 18f);
+            Theme.AddColumn(grid, "rReq", "REQUESTED", "Requested", 10f, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "rRes", "RESERVED", "Reserved", 10f, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "rIss", "ISSUED", "Issued", 10f, null, true, DataGridViewContentAlignment.MiddleCenter);
+
+            Button btnReserve = Theme.MakeButton("RESERVE", 120, true, OnReserve);
+            Button btnRelease = Theme.MakeButton("RELEASE", 120, false, OnRelease);
+            Button btnClose = Theme.MakeButton("CLOSE", 100, false, delegate { Close(); });
+            FlowLayoutPanel bottom = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 52,
+                FlowDirection = FlowDirection.RightToLeft,
+                BackColor = Theme.White,
+                Padding = new Padding(8, 8, 8, 0)
+            };
+            bottom.Controls.Add(btnClose);
+            bottom.Controls.Add(btnRelease);
+            bottom.Controls.Add(btnReserve);
+
+            Panel card = Theme.MakeCard(new Padding(10));
+            card.Controls.Add(grid);
+
+            Controls.Add(card);
+            Controls.Add(bottom);
+            Controls.Add(hint);
+            CancelButton = btnClose;
+            Load += delegate { Reload(); };
+        }
+
+        private void Reload()
+        {
+            try
+            {
+                int keep = Selected == null ? 0 : Selected.RequisitionId;
+                grid.DataSource = PurchasingService.GetRequisitionsToFill();
+                if (keep == 0) return;
+                foreach (DataGridViewRow row in grid.Rows)
+                {
+                    IssueRequisitionRow item = row.DataBoundItem as IssueRequisitionRow;
+                    if (item != null && item.RequisitionId == keep)
+                    {
+                        row.Selected = true;
+                        grid.CurrentCell = row.Cells[0];
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private IssueRequisitionRow Selected
+        {
+            get { return grid.CurrentRow == null ? null : grid.CurrentRow.DataBoundItem as IssueRequisitionRow; }
+        }
+
+        private void OnReserve(object sender, EventArgs e)
+        {
+            IssueRequisitionRow row = Selected;
+            if (row == null)
+            {
+                MessageBox.Show(this, "Select a requisition first.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try
+            {
+                ReserveResult res = PurchasingService.ReserveStock(row.RequisitionId, _user);
+                string msg = res.Reserved + " pair(s) newly reserved for " + row.RefNo + ".";
+                if (res.ShortLines > 0)
+                    msg += "\r\n\r\n" + res.ShortLines + " item(s) are still short. A purchase requisition now lists those pairs.";
+                MessageBox.Show(this, msg, "Reserve stock", MessageBoxButtons.OK,
+                    res.ShortLines > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                Reload();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Reload();
+            }
+        }
+
+        private void OnRelease(object sender, EventArgs e)
+        {
+            IssueRequisitionRow row = Selected;
+            if (row == null)
+            {
+                MessageBox.Show(this, "Select a requisition first.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try
+            {
+                ReleaseResult res = PurchasingService.ReleaseToBranch(row.RequisitionId, _user);
+                string msg = res.Released + " pair(s) released to " + row.Branch + " for " + res.RefNo + ". Central stock was reduced.";
+                msg += res.Closed
+                    ? "\r\n\r\nThe requisition is now closed."
+                    : "\r\n\r\nSome approved pairs are still outstanding.";
+                MessageBox.Show(this, msg, "Release to branch", MessageBoxButtons.OK,
+                    res.Closed ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                Reload();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Reload();
+            }
         }
     }
 
@@ -583,16 +738,11 @@ namespace SolemateKicks
             Theme.AddColumn(grid, "colTotal", "TOTAL (PHP)", "Total", 12, "N2", true, DataGridViewContentAlignment.MiddleRight);
 
             grid.CellFormatting += OnCellFormatting;
-            grid.CellDoubleClick += OnGridDoubleClick;
+            grid.CellDoubleClick += delegate (object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) OnViewItems(null, EventArgs.Empty); };
 
             card.Controls.Add(grid);
             card.Controls.Add(Theme.MakeSectionTitle("Purchase orders"));
             return card;
-        }
-
-        private void OnGridDoubleClick(object sender, DataGridViewCellEventArgs e)
-        {
-            if (e.RowIndex >= 0) OnViewItems(null, EventArgs.Empty);
         }
 
         private void OnCellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
