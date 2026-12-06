@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows.Forms;
 
 namespace SolemateKicks
@@ -11,7 +11,7 @@ namespace SolemateKicks
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            // Creates the SolemateKicksDB database + sample data the first time the app runs.
+            // The database is built by Database\01_Requisition.sql through 04_Delivery.sql. This only checks that it is there.
             try
             {
                 DbInitializer.EnsureCreated();
@@ -25,6 +25,8 @@ namespace SolemateKicks
                     "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
+
+            Theme.StartAutoPolish();   // same clean finish on every screen and dialog
 
             // Login -> main screen. "Log out" brings the login back.
             while (true)
