@@ -34,7 +34,7 @@ namespace SolemateKicks
         private TextBox txtSearch;
         private DateTimePicker dtFrom, dtTo;
         private Label lblBanner, lblDetail;
-        private Button btnNew, btnReceive, btnHistory;
+        private Button btnNew, btnReceive, btnAsk, btnHistory;
 
         public DeliveryForm()
         {
@@ -119,6 +119,7 @@ namespace SolemateKicks
 
             btnNew = Theme.MakeButton("+ NEW DELIVERY", 160, true, OnNew);
             btnReceive = Theme.MakeButton("RECEIVE / INSPECT", 180, true, OnReceive);
+            btnAsk = Theme.MakeButton("ASK SUPPLIER", 150, false, OnAskSupplier);
             btnHistory = Theme.MakeButton("REPORTS & ISSUES", 160, false, OnHistory);
             Button btnRefresh = Theme.MakeButton("REFRESH", 100, false, (s, e) => LoadData());
 
@@ -126,6 +127,7 @@ namespace SolemateKicks
             {
                 flow.Controls.Add(btnNew);
                 flow.Controls.Add(btnReceive);
+                flow.Controls.Add(btnAsk);
             }
             flow.Controls.Add(btnHistory);
             flow.Controls.Add(btnRefresh);
@@ -243,17 +245,17 @@ namespace SolemateKicks
             gridDel = new DataGridView();
             Theme.StyleGrid(gridDel);
             gridDel.ReadOnly = true;
-            Theme.AddColumn(gridDel, "DeliveryRef", "Delivery Ref", "DeliveryRef", 19f);
-            Theme.AddColumn(gridDel, "PoRef", "PO Ref", "PoRef", 14f);
-            Theme.AddColumn(gridDel, "Supplier", "Supplier", "SupplierName", 19f);
-            Theme.AddColumn(gridDel, "Requisition", "Requisition", "RequisitionRef", 19f);
-            Theme.AddColumn(gridDel, "ExpectedDate", "Expected", "ExpectedDate", 11f, "MMM dd, yyyy");
-            Theme.AddColumn(gridDel, "Created", "Created", "DateCreated", 11f, "MMM dd, yyyy");
-            Theme.AddColumn(gridDel, "Ordered", "Ordered", "OrderedQty", 9f, null, true, DataGridViewContentAlignment.MiddleCenter);
-            Theme.AddColumn(gridDel, "Accepted", "Accepted", "AcceptedQty", 9f, null, true, DataGridViewContentAlignment.MiddleCenter);
-            Theme.AddColumn(gridDel, "Rejected", "Rejected", "RejectedQty", 9f, null, true, DataGridViewContentAlignment.MiddleCenter);
-            Theme.AddColumn(gridDel, "Outstanding", "Outstanding", "OutstandingQty", 10f, null, true, DataGridViewContentAlignment.MiddleCenter);
-            Theme.AddColumn(gridDel, "Value", "Value", "TotalValue", 10f, "N2", true, DataGridViewContentAlignment.MiddleRight);
+            Theme.AddColumn(gridDel, "DeliveryRef", "Delivery Ref", "DeliveryRef", 23f);
+            Theme.AddColumn(gridDel, "PoRef", "PO Ref", "PoRef", 21f);
+            Theme.AddColumn(gridDel, "Supplier", "Supplier", "SupplierName", 20f);
+            Theme.AddColumn(gridDel, "Requisition", "Requisition", "RequisitionRef", 22f);
+            Theme.AddColumn(gridDel, "ExpectedDate", "Expected", "ExpectedDate", 14f, "MMM dd, yyyy");
+            Theme.AddColumn(gridDel, "Created", "Created", "DateCreated", 14f, "MMM dd, yyyy");
+            Theme.AddColumn(gridDel, "Ordered", "Ordered", "OrderedQty", 8f, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(gridDel, "Accepted", "Accepted", "AcceptedQty", 8.5f, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(gridDel, "Rejected", "Rejected", "RejectedQty", 8.5f, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(gridDel, "Outstanding", "Outstanding", "OutstandingQty", 10.5f, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(gridDel, "Value", "Value", "TotalValue", 9f, "N2", true, DataGridViewContentAlignment.MiddleRight);
             Theme.AddColumn(gridDel, "Status", "Status", "Status", 10f);
 
             gridDel.CellFormatting += (s, e) =>
@@ -505,6 +507,16 @@ namespace SolemateKicks
             if (!string.IsNullOrWhiteSpace(sel.Remarks)) parts.Add("Remarks: " + sel.Remarks);
             if (sel.IsOverdue == 1) parts.Add("OVERDUE - follow up with the supplier");
             if (sel.Status == "Short") parts.Add("Closed as short - request the missing items from the supplier");
+            try
+            {
+                List<FollowUpRow> sent = SupplierRequestService.GetFollowUps(sel.DeliveryId);
+                if (sent.Count > 0)
+                    parts.Add("Supplier asked on " + sent[0].DateSent.ToString("MMM dd, yyyy") + " (" + sent.Count + " request(s))");
+            }
+            catch (Exception)
+            {
+                // 18_SupplierRequestsAndNotices.sql has not been run yet: just do not show the history
+            }
             lblDetail.Text = string.Join("     |     ", parts);
 
             SetButtons(sel);
@@ -513,6 +525,7 @@ namespace SolemateKicks
         private void SetButtons(DeliveryRow sel)
         {
             btnReceive.Enabled = sel != null && (sel.Status == "Expected" || sel.Status == "Partial");
+            btnAsk.Enabled = sel != null && (sel.OutstandingQty > 0 || sel.RejectedQty > 0);
             btnHistory.Enabled = sel != null;
         }
 
@@ -531,6 +544,39 @@ namespace SolemateKicks
                     "Delivery recorded", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             LoadData();
+        }
+
+        /// <summary>Paper 3.4.3 / 3.4.6: request the correction, replacement or missing items from the supplier (written page + e-mail, logged).</summary>
+        private void OnAskSupplier(object sender, EventArgs e)
+        {
+            DeliveryRow sel = Selected();
+            if (sel == null) return;
+
+            try
+            {
+                List<DeliveryItemRow> lines = SupplierRequestService.LinesToRequest(DeliveryService.GetItems(sel.DeliveryId));
+                if (lines.Count == 0)
+                {
+                    MessageBox.Show(this, "Nothing to ask the supplier for: every item of this delivery was received.",
+                        "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                List<DeliverySupplier> suppliers = DeliveryService.GetSuppliers();
+                DeliverySupplier supplier = null;
+                if (sel.SupplierId.HasValue) supplier = suppliers.FirstOrDefault(x => x.SupplierId == sel.SupplierId.Value);
+                if (supplier == null)
+                    supplier = suppliers.FirstOrDefault(x => string.Equals(x.SupplierName, sel.SupplierName, StringComparison.OrdinalIgnoreCase));
+
+                using (SupplierRequestDialog dlg = new SupplierRequestDialog(sel, lines, supplier, _user))
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK) OnSelectionChanged();
+                }
+            }
+            catch (Exception ex)
+            {
+                ShowError(ex);
+            }
         }
 
         private void OnReceive(object sender, EventArgs e)
@@ -569,7 +615,7 @@ namespace SolemateKicks
             {
                 lines.Add(string.Empty);
                 lines.Add(r.RequisitionReady == 1
-                    ? "Requisition " + r.RequisitionRef + " now has enough stock - ready for issuance."
+                    ? "Requisition " + r.RequisitionRef + " now has enough stock. Reserve it, then release it to the branch."
                     : "Requisition " + r.RequisitionRef + " still has items without enough stock.");
             }
 
