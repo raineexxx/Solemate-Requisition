@@ -45,7 +45,7 @@ namespace SolemateKicks
         private Label lblCount;
         private Label lblBanner;
         private Label lblDetail;
-        private Button btnNew, btnRevise, btnApprove, btnReject, btnCancel, btnInventory, btnDelivery, btnPurchasing, btnSales, btnIssuance, btnRefresh, btnDetails, btnNotifications;
+        private Button btnNew, btnRevise, btnApprove, btnReject, btnCancel, btnInventory, btnDelivery, btnPurchasing, btnSales, btnRefresh, btnDetails, btnNotifications;
         private System.Windows.Forms.Timer _notifTimer;
         public MainForm()
         {
@@ -232,13 +232,11 @@ namespace SolemateKicks
 
             btnInventory = MakeNavButton("INVENTORY", 112, OnInventory);   // everyone can view, only the Manager can edit
             btnSales = MakeNavButton("SALES", 84, OnSales);                // stock is deducted when a sale is completed
-            btnIssuance = MakeNavButton("ISSUANCE", 100, OnIssuance);      // reserve, issue and acknowledge stock
             btnPurchasing = MakeNavButton("PURCHASING", 124, OnPurchasing);
             btnDelivery = MakeNavButton("DELIVERY", 100, OnDelivery);
 
             flow.Controls.Add(btnInventory);
             flow.Controls.Add(btnSales);
-            flow.Controls.Add(btnIssuance);
             flow.Controls.Add(btnPurchasing);
             flow.Controls.Add(btnDelivery);
 
@@ -294,11 +292,16 @@ namespace SolemateKicks
             for (int i = 0; i < 5; i++)
             {
                 Panel card = new Panel { Dock = DockStyle.Fill, BackColor = Theme.White, Margin = new Padding(0, 0, 8, 0) };
+                card.Paint += (s, e) =>
+                {
+                    using (Pen edge = new Pen(Theme.Line))
+                        e.Graphics.DrawRectangle(edge, 0, 0, card.Width - 1, card.Height - 1);
+                };
                 Panel bar = new Panel { Dock = DockStyle.Left, Width = 5, BackColor = colors[i] };
                 Label num = new Label
                 {
                     Text = "0",
-                    Font = new Font("Segoe UI", 20f, FontStyle.Bold),
+                    Font = new Font("Segoe UI Semibold", 21f),
                     ForeColor = colors[i],
                     AutoSize = false,
                     Bounds = new Rectangle(18, 2, 160, 40)
@@ -770,12 +773,10 @@ namespace SolemateKicks
         }
 
         // ==================================================================
-        //  ONE WINDOW: Inventory, Sales, Issuance, Purchasing, Delivery and Notifications open as a PAGE inside this window
+        //  ONE WINDOW: Inventory, Sales, Purchasing, Delivery and Notifications open as a PAGE inside this window
         //  (instead of a second window). The page's BACK / CLOSE button returns to the requisition list.
         // ==================================================================
         private Panel _pageHost;
-        private Form _page;
-        private bool _pageShown;
 
         private void OpenPage(Form page, string title)
         {
@@ -787,9 +788,6 @@ namespace SolemateKicks
             root.Visible = false;
             Text = "Solemate - " + title;
 
-            _page = page;
-            _pageShown = false;
-
             page.TopLevel = false;
             page.FormBorderStyle = FormBorderStyle.None;
             page.Dock = DockStyle.Fill;
@@ -797,44 +795,30 @@ namespace SolemateKicks
             _pageHost.Controls.Add(page);
 
             // the pages load their data in the Shown event; make sure it runs when the page is not a top-level window
-            page.Shown += OnPageShown;
-            page.FormClosed += OnPageClosed;
+            bool shown = false;
+            page.Shown += (s, e) => shown = true;
+
+            page.FormClosed += (s, e) =>
+            {
+                Controls.Remove(_pageHost);
+                _pageHost.Dispose();
+                _pageHost = null;
+                page.Dispose();
+                root.Visible = true;
+                Text = "Solemate - Requisition";
+                LoadData();                  // stock and requisition statuses may have changed
+                UpdateNotificationCount();
+            };
 
             page.Show();
 
-            BeginInvoke(new MethodInvoker(EnsurePageShown));
-        }
-
-        private void OnPageShown(object sender, EventArgs e)
-        {
-            _pageShown = true;
-        }
-
-        private void EnsurePageShown()
-        {
-            if (_pageShown || _page == null || _page.IsDisposed) return;
-
-            System.Reflection.MethodInfo m = typeof(Form).GetMethod("OnShown",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            if (m != null) m.Invoke(_page, new object[] { EventArgs.Empty });
-        }
-
-        private void OnPageClosed(object sender, FormClosedEventArgs e)
-        {
-            Form page = (Form)sender;
-            page.Shown -= OnPageShown;
-            page.FormClosed -= OnPageClosed;
-
-            Controls.Remove(_pageHost);
-            _pageHost.Dispose();
-            _pageHost = null;
-            _page = null;
-            page.Dispose();
-
-            root.Visible = true;
-            Text = "Solemate - Requisition";
-            LoadData();                  // stock and requisition statuses may have changed
-            UpdateNotificationCount();
+            BeginInvoke(new Action(() =>
+            {
+                if (shown || page.IsDisposed) return;
+                System.Reflection.MethodInfo m = typeof(Form).GetMethod("OnShown",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (m != null) m.Invoke(page, new object[] { EventArgs.Empty });
+            }));
         }
 
         private void OnInventory(object sender, EventArgs e)
@@ -865,11 +849,6 @@ namespace SolemateKicks
         private void OnSales(object sender, EventArgs e)
         {
             OpenPage(new SalesForm(), "Sales");
-        }
-
-        private void OnIssuance(object sender, EventArgs e)
-        {
-            OpenPage(new IssuanceForm(), "Issuance");
         }
 
         private void OnPurchasing(object sender, EventArgs e)
