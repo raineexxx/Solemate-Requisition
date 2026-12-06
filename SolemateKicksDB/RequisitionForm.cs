@@ -1,4 +1,4 @@
-﻿using SolemateKicks;
+using SolemateKicks;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -275,12 +275,14 @@ namespace SolemateKicks
                 Text = "Remove",
                 UseColumnTextForButtonValue = true,
                 FlatStyle = FlatStyle.Flat,
-                FillWeight = 14f,
+                FillWeight = 18f,
+                MinimumWidth = 92,          // wide enough for the whole word "Remove"
                 SortMode = DataGridViewColumnSortMode.NotSortable
             };
             colRemove.DefaultCellStyle.ForeColor = Theme.Red;
             colRemove.DefaultCellStyle.BackColor = Theme.White;
             colRemove.DefaultCellStyle.Padding = new Padding(0);
+            colRemove.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             gridCart.Columns.Add(colRemove);
 
             dropZone = new Panel { Dock = DockStyle.Fill, BackColor = Theme.White };
