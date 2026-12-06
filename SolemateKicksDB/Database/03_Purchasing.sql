@@ -82,6 +82,11 @@ BEGIN
     );
 END
 GO
+-- FIX: usp_PurMarkSent writes SentById, but the table never had this column
+IF COL_LENGTH(N'dbo.PurchaseOrders', N'SentById') IS NULL
+    ALTER TABLE dbo.PurchaseOrders
+        ADD SentById INT NULL CONSTRAINT FK_PO_SentBy REFERENCES dbo.AppUsers(UserId);
+GO
 IF OBJECT_ID(N'dbo.PurchaseOrderItems', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.PurchaseOrderItems (
@@ -380,8 +385,9 @@ BEGIN
         DECLARE @Next INT = (SELECT COUNT(*) FROM dbo.PurchaseOrders WITH (UPDLOCK, HOLDLOCK) WHERE PoNo LIKE @Prefix + N'%') + 1;
         DECLARE @PoNo NVARCHAR(30) = @Prefix + RIGHT(N'0000' + CAST(@Next AS NVARCHAR(10)), 4);
 
+        -- FIX: the column is PrId (there is no PurchaseRequisitionId column)
         INSERT INTO dbo.PurchaseOrders (PoNo, RequisitionId, Supplier, SupplierId, CreatedById, [Status], PaymentTerms,
-                                        PurchaseRequisitionId, ReviewedById, DateReviewed)
+                                        PrId, ReviewedById, DateReviewed)
         VALUES (@PoNo, @RequisitionId, @Supplier, @SupplierId, @UserId, N'Approved', @Terms, @PrId, @PrReviewer, @PrDate);
 
         DECLARE @PoId INT = SCOPE_IDENTITY();
