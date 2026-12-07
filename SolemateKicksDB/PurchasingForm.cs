@@ -254,7 +254,6 @@ namespace SolemateKicks
             if (_isManager)
             {
                 flow.Controls.Add(Theme.MakeButton("RESERVE STOCK", 150, true, OnReserveStock));
-                flow.Controls.Add(Theme.MakeButton("RELEASE TO BRANCH", 180, false, OnReserveStock));
             }
             if (_isHead)
             {
@@ -278,7 +277,7 @@ namespace SolemateKicks
                 Text = _isHead
                     ? "Only the shortage is purchased. Approve the budget (or hold it with a reason), then compare the suppliers and create the purchase order."
                     : _isManager
-                    ? "Reserve free pairs, then release them to the branch. A purchase requisition is created only for the shortage. The request closes when every approved line has been released."
+                    ? "Reserve free pairs for approved requisitions. A purchase requisition is created only for the shortage. Releasing to the branch is done in Inventory."
                     : "Purchase requisitions are created for the shortage of approved requisitions. The Head approves the budget."
             };
         }
@@ -375,7 +374,7 @@ namespace SolemateKicks
         // Reserve uses usp_IssReserve. A second copy of that math would count the same pairs twice.
         private void OnReserveStock(object sender, EventArgs e)
         {
-            using (ReserveStockDialog dlg = new ReserveStockDialog(_user))
+            using (ReserveStockDialog dlg = new ReserveStockDialog(_user, false))
                 dlg.ShowDialog(this);
             LoadData();
         }
@@ -516,7 +515,7 @@ namespace SolemateKicks
         private readonly AppUser _user;
         private DataGridView grid;
 
-        public ReserveStockDialog(AppUser user)
+        public ReserveStockDialog(AppUser user, bool allowRelease = true)
         {
             _user = user;
             Text = "Reserve stock";
@@ -529,7 +528,9 @@ namespace SolemateKicks
 
             Label hint = new Label
             {
-                Text = "Reserve holds free stock. Release sends those pairs to the branch and drops central stock. A line already issued or already released is refused.",
+                Text = allowRelease
+                    ? "Reserve holds free stock. Release sends those pairs to the branch and drops central stock. A line already issued or already released is refused."
+                    : "Reserve holds free stock for the approved requisition. A purchase requisition is created for the shortage. Releasing to the branch is done in Inventory.",
                 Dock = DockStyle.Top,
                 Height = 44,
                 Padding = new Padding(12, 10, 12, 0),
@@ -559,7 +560,7 @@ namespace SolemateKicks
                 Padding = new Padding(8, 8, 8, 0)
             };
             bottom.Controls.Add(btnClose);
-            bottom.Controls.Add(btnRelease);
+            if (allowRelease) bottom.Controls.Add(btnRelease);
             bottom.Controls.Add(btnReserve);
 
             Panel card = Theme.MakeCard(new Padding(10));
