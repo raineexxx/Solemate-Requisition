@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Linq;
+using System.Reflection;
 using System.Windows.Forms;
 
 // These aliases prevent "ambiguous reference" errors with System.Windows.Forms.VisualStyles
@@ -11,30 +11,23 @@ using ComboBox = System.Windows.Forms.ComboBox;
 namespace SolemateKicks
 {
     /// <summary>
-    /// Inventory screen: stock by brand with OK / LOW / OUT status.
-    /// Manager: add product, edit product, stock in / correction.  Everyone else: view only.
+    /// Purchasing page with three tabs in the same window: PURCHASE REQUISITIONS (shortages, budget approval, supplier choice),
+    /// PURCHASE ORDERS and SUPPLIERS.
+    /// Receiving the goods into stock is the Delivery module's job (it comes after purchasing).
     /// </summary>
-    public class InventoryForm : Form
+    public partial class PurchasingForm : Form
     {
         private readonly AppUser _user = Session.CurrentUser;
-        private readonly bool _canEdit;
 
-        private List<CatalogRow> _all = new List<CatalogRow>();
-        private List<Brand> _brands = new List<Brand>();
-        private bool _loading;
+        private PurchaseRequisitionsPanel pnlPr;
+        private PurchaseOrdersPanel pnlOrders;
+        private QuotationsPanel pnlQuotes;
+        private SuppliersPanel pnlSuppliers;
+        private Button btnTabPr, btnTabOrders, btnTabQuotes, btnTabSuppliers;
 
-        private TableLayoutPanel root;
-        private DataGridView grid;
-        private ComboBox cmbBrand, cmbStatus;
-        private TextBox txtSearch;
-        private Label lblBanner, lblCount;
-        private Button btnAdd, btnEdit, btnStock, btnHistory;
-
-        public InventoryForm()
+        public PurchasingForm()
         {
-            _canEdit = _user != null && _user.Role == Roles.Manager;
-
-            Text = "Solemate - Inventory";
+            Text = "Solemate - Purchasing";
             ClientSize = new Size(1180, 720);
             MinimumSize = new Size(1000, 640);
             StartPosition = FormStartPosition.CenterParent;
@@ -42,7 +35,12 @@ namespace SolemateKicks
             Font = Theme.FontBody;
 
             BuildUi();
-            Shown += (s, e) => LoadData();
+            Shown += PurchasingForm_Shown;
+        }
+
+        private void PurchasingForm_Shown(object sender, EventArgs e)
+        {
+            ShowTab(0);
         }
 
         // ==================================================================
@@ -50,31 +48,28 @@ namespace SolemateKicks
         // ==================================================================
         private void BuildUi()
         {
-            root = new TableLayoutPanel
+            TableLayoutPanel root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 4,
+                RowCount = 3,
                 Margin = new Padding(0),
                 Padding = new Padding(0)
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76f));    // header
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 104f));   // toolbar (filters + buttons)
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 0f));     // banner (0 = hidden)
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));    // grid
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76f));   // header
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56f));   // tabs
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // page content
 
             root.Controls.Add(BuildHeader(), 0, 0);
-            root.Controls.Add(BuildToolbar(), 0, 1);
-            root.Controls.Add(BuildBanner(), 0, 2);
-            root.Controls.Add(BuildContent(), 0, 3);
-
+            root.Controls.Add(BuildTabBar(), 0, 1);
+            root.Controls.Add(BuildPages(), 0, 2);
             Controls.Add(root);
         }
 
         private Control BuildHeader()
         {
-            Panel header = Theme.MakeHeader("Inventory", "Stock levels by brand");
+            Panel header = Theme.MakeHeader("Purchasing", "Purchase requisitions, purchase orders, supplier prices and suppliers");
 
             Panel rightBox = new Panel { Dock = DockStyle.Right, Width = 430, BackColor = Theme.Red };
 
@@ -91,7 +86,7 @@ namespace SolemateKicks
 
             Button btnBack = new Button { Text = "BACK", Bounds = new Rectangle(322, 22, 96, 32) };
             Theme.StyleButtonOnRed(btnBack);
-            btnBack.Click += (s, e) => Close();
+            btnBack.Click += OnBack;
 
             rightBox.Controls.Add(lblUser);
             rightBox.Controls.Add(btnBack);
@@ -99,103 +94,192 @@ namespace SolemateKicks
             return header;
         }
 
-        private Control BuildToolbar()
+        private Control BuildTabBar()
         {
-            Panel toolbar = new Panel { Dock = DockStyle.Fill, BackColor = Theme.White, Margin = new Padding(0) };
-
-            // ---- row 1: filters ----
-            Panel filters = new Panel { Dock = DockStyle.Top, Height = 50 };
-
-            filters.Controls.Add(new Label { Text = "Brand:", Font = Theme.FontBold, AutoSize = true, Location = new Point(12, 17) });
-            cmbBrand = new ComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = Theme.FontBody,
-                Location = new Point(70, 13),
-                Width = 180,
-                DisplayMember = "BrandName"
-            };
-
-            filters.Controls.Add(new Label { Text = "Status:", Font = Theme.FontBold, AutoSize = true, Location = new Point(272, 17) });
-            cmbStatus = new ComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                Font = Theme.FontBody,
-                Location = new Point(334, 13),
-                Width = 120
-            };
-            cmbStatus.Items.AddRange(new object[] { "All", "OK", "LOW", "OUT" });
-            cmbStatus.SelectedIndex = 0;
-
-            filters.Controls.Add(new Label { Text = "Search:", Font = Theme.FontBold, AutoSize = true, Location = new Point(476, 17) });
-            txtSearch = new TextBox
-            {
-                Font = Theme.FontBody,
-                BorderStyle = BorderStyle.FixedSingle,
-                Location = new Point(542, 13),
-                Width = 220
-            };
-
-            lblCount = new Label
-            {
-                Font = Theme.FontSmall,
-                ForeColor = Theme.Muted,
-                AutoSize = true,
-                Location = new Point(784, 18)
-            };
-
-            filters.Controls.Add(cmbBrand);
-            filters.Controls.Add(cmbStatus);
-            filters.Controls.Add(txtSearch);
-            filters.Controls.Add(lblCount);
-
-            cmbBrand.SelectedIndexChanged += (s, e) => ApplyFilter();
-            cmbStatus.SelectedIndexChanged += (s, e) => ApplyFilter();
-            txtSearch.TextChanged += (s, e) => ApplyFilter();
-
-            // ---- row 2: buttons ----
             FlowLayoutPanel flow = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
+                BackColor = Theme.White,
                 WrapContents = false,
                 FlowDirection = FlowDirection.LeftToRight,
-                Padding = new Padding(8, 2, 0, 0)
-            };
-
-            btnAdd = Theme.MakeButton("+ ADD PRODUCT", 150, true, OnAdd);
-            btnEdit = Theme.MakeButton("EDIT PRODUCT", 130, false, OnEdit);
-            btnStock = Theme.MakeButton("STOCK IN / ADJUST", 170, true, OnStock);
-            btnHistory = Theme.MakeButton("HISTORY", 100, false, OnHistory);
-            Button btnRefresh = Theme.MakeButton("REFRESH", 100, false, (s, e) => LoadData());
-
-            if (_canEdit)
-            {
-                flow.Controls.Add(btnAdd);
-                flow.Controls.Add(btnEdit);
-                flow.Controls.Add(btnStock);
-            }
-            flow.Controls.Add(btnHistory);
-            flow.Controls.Add(btnRefresh);
-            foreach (Control c in flow.Controls) c.Margin = new Padding(4, 0, 4, 0);
-
-            toolbar.Controls.Add(flow);
-            toolbar.Controls.Add(filters);
-            return toolbar;
-        }
-
-        private Control BuildBanner()
-        {
-            lblBanner = new Label
-            {
-                Dock = DockStyle.Fill,
-                Font = Theme.FontBold,
-                ForeColor = Theme.Warn,
-                BackColor = Color.FromArgb(255, 244, 224),
-                TextAlign = ContentAlignment.MiddleLeft,
-                Padding = new Padding(14, 0, 0, 0),
+                Padding = new Padding(8, 9, 0, 0),
                 Margin = new Padding(0)
             };
-            return lblBanner;
+
+            btnTabPr = Theme.MakeButton("PURCHASE REQUISITIONS", 250, true, OnTabPr);
+            btnTabOrders = Theme.MakeButton("PURCHASE ORDERS", 190, false, OnTabOrders);
+            btnTabQuotes = Theme.MakeButton("QUOTATIONS", 150, false, OnTabQuotes);
+            btnTabSuppliers = Theme.MakeButton("SUPPLIERS", 150, false, OnTabSuppliers);
+
+            flow.Controls.Add(btnTabPr);
+            flow.Controls.Add(btnTabOrders);
+            flow.Controls.Add(btnTabQuotes);
+            flow.Controls.Add(btnTabSuppliers);
+            foreach (Control c in flow.Controls) c.Margin = new Padding(4, 0, 4, 0);
+            return flow;
+        }
+
+        private Control BuildPages()
+        {
+            Panel host = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0) };
+
+            pnlPr = new PurchaseRequisitionsPanel();
+            pnlOrders = new PurchaseOrdersPanel();
+            pnlOrders.Visible = false;
+            pnlQuotes = new QuotationsPanel();
+            pnlQuotes.Visible = false;
+            pnlSuppliers = new SuppliersPanel();
+            pnlSuppliers.Visible = false;
+
+            // after a purchase order is created, show the PURCHASE ORDERS tab
+            pnlPr.OrderCreated += delegate { ShowTab(1); };
+
+            host.Controls.Add(pnlPr);
+            host.Controls.Add(pnlOrders);
+            host.Controls.Add(pnlQuotes);
+            host.Controls.Add(pnlSuppliers);
+            return host;
+        }
+
+        // ==================================================================
+        //  Tabs
+        // ==================================================================
+        private void ShowTab(int tab)
+        {
+            pnlPr.Visible = tab == 0;
+            pnlOrders.Visible = tab == 1;
+            pnlQuotes.Visible = tab == 2;
+            pnlSuppliers.Visible = tab == 3;
+
+            Theme.StyleButton(btnTabPr, tab == 0);
+            Theme.StyleButton(btnTabOrders, tab == 1);
+            Theme.StyleButton(btnTabQuotes, tab == 2);
+            Theme.StyleButton(btnTabSuppliers, tab == 3);
+
+            if (tab == 0) pnlPr.LoadData();
+            else if (tab == 1) pnlOrders.LoadData();
+            else if (tab == 2) pnlQuotes.LoadData();
+            else pnlSuppliers.LoadData();
+        }
+
+        private void OnTabPr(object sender, EventArgs e)
+        {
+            ShowTab(0);
+        }
+
+        private void OnTabOrders(object sender, EventArgs e)
+        {
+            ShowTab(1);
+        }
+
+        private void OnTabQuotes(object sender, EventArgs e)
+        {
+            ShowTab(2);
+        }
+
+        private void OnTabSuppliers(object sender, EventArgs e)
+        {
+            ShowTab(3);
+        }
+
+        private void OnBack(object sender, EventArgs e)
+        {
+            Close();
+        }
+    }
+
+    // ======================================================================
+    //  Tab 1: purchase requisitions (paper 3.2 step 5 and 3.3 steps 1-4)
+    //  The system creates one for the SHORTAGE of an approved requisition (when the Manager reserves the stock).
+    //  Head (owner and purchasing officer): checks the budget -> approve or hold (the branch is told),
+    //  then compares the suppliers' prices and creates the purchase order for the lowest one.
+    // ======================================================================
+    public class PurchaseRequisitionsPanel : UserControl
+    {
+        private readonly AppUser _user = Session.CurrentUser;
+        private readonly bool _isHead;
+        private readonly bool _isManager;
+
+        private DataGridView grid;
+
+        /// <summary>Raised after a purchase order was created, so the form can switch to the PURCHASE ORDERS tab.</summary>
+        public event EventHandler OrderCreated;
+
+        public PurchaseRequisitionsPanel()
+        {
+            _isHead = _user != null && _user.Role == Roles.Head;
+            _isManager = _user != null && _user.Role == Roles.Manager;
+
+            Dock = DockStyle.Fill;
+            BackColor = Theme.Canvas;
+            Font = Theme.FontBody;
+
+            BuildUi();
+        }
+
+        private void BuildUi()
+        {
+            TableLayoutPanel root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 3,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56f));   // toolbar
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f));   // hint
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // grid
+
+            root.Controls.Add(BuildToolbar(), 0, 0);
+            root.Controls.Add(BuildHint(), 0, 1);
+            root.Controls.Add(BuildContent(), 0, 2);
+            Controls.Add(root);
+        }
+
+        private Control BuildToolbar()
+        {
+            FlowLayoutPanel flow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.White,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                Padding = new Padding(8, 9, 0, 0),
+                Margin = new Padding(0)
+            };
+
+            flow.Controls.Add(Theme.MakeButton("VIEW ITEMS", 120, false, OnViewItems));
+            if (_isManager)
+            {
+                flow.Controls.Add(Theme.MakeButton("RESERVE STOCK", 150, true, OnReserveStock));
+            }
+            if (_isHead)
+            {
+                flow.Controls.Add(Theme.MakeButton("APPROVE BUDGET", 170, true, OnApprove));
+                flow.Controls.Add(Theme.MakeButton("HOLD", 90, false, OnHold));
+                flow.Controls.Add(Theme.MakeButton("SUPPLIER PRICES / CREATE PO", 270, true, OnQuotes));
+            }
+            flow.Controls.Add(Theme.MakeButton("REFRESH", 100, false, OnRefresh));
+            foreach (Control c in flow.Controls) c.Margin = new Padding(4, 0, 4, 0);
+            return flow;
+        }
+
+        private Control BuildHint()
+        {
+            return new Label
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(12, 8, 0, 0),
+                ForeColor = Theme.Muted,
+                BackColor = Theme.Canvas,
+                Text = _isHead
+                    ? "Only the shortage is purchased. Approve the budget (or hold it with a reason), then compare the suppliers and create the purchase order."
+                    : _isManager
+                    ? "Reserve free pairs for approved requisitions. A purchase requisition is created only for the shortage. Releasing to the branch is done in Inventory."
+                    : "Purchase requisitions are created for the shortage of approved requisitions. The Head approves the budget."
+            };
         }
 
         private Control BuildContent()
@@ -204,227 +288,216 @@ namespace SolemateKicks
 
             grid = new DataGridView();
             Theme.StyleGrid(grid);
-            Theme.AddColumn(grid, "colBrand", "BRAND", "Brand", 15);
-            Theme.AddColumn(grid, "colSku", "SKU", "Sku", 15);
-            Theme.AddColumn(grid, "colProduct", "PRODUCT", "Product", 28);
-            Theme.AddColumn(grid, "colSize", "SIZE", "Size", 7, null, true, DataGridViewContentAlignment.MiddleRight);
-            Theme.AddColumn(grid, "colPrice", "PRICE", "Price", 11, "N2", true, DataGridViewContentAlignment.MiddleRight);
-            Theme.AddColumn(grid, "colStock", "STOCK", "Stock", 8, null, true, DataGridViewContentAlignment.MiddleRight);
-            Theme.AddColumn(grid, "colReorder", "REORDER AT", "ReorderLevel", 10, null, true, DataGridViewContentAlignment.MiddleRight);
-            Theme.AddColumn(grid, "colStatus", "STATUS", "StockStatus", 9, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "colPr", "PR NO.", "PrNo", 14);
+            Theme.AddColumn(grid, "colDate", "DATE", "DateCreated", 13, "g");
+            Theme.AddColumn(grid, "colReq", "REQUISITION", "RequisitionRef", 14);
+            Theme.AddColumn(grid, "colBranch", "BRANCH", "Branch", 12);
+            Theme.AddColumn(grid, "colItems", "ITEMS", "Items", 7, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "colPairs", "PAIRS", "Pairs", 7, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "colBudget", "BUDGET (LOWEST QUOTE)", "EstimatedBudget", 15, "N2", true, DataGridViewContentAlignment.MiddleRight);
+            Theme.AddColumn(grid, "colStatus", "STATUS", "Status", 9, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "colNote", "NOTE", "ReviewNote", 20);
 
             grid.CellFormatting += OnCellFormatting;
-            grid.SelectionChanged += (s, e) => SetButtons();
-            grid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0 && _canEdit) OnStock(s, e); };
+            grid.CellDoubleClick += delegate (object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) OnViewItems(null, EventArgs.Empty); };
 
             card.Controls.Add(grid);
-            card.Controls.Add(Theme.MakeSectionTitle("Products"));
+            card.Controls.Add(Theme.MakeSectionTitle("Purchase requisitions"));
             return card;
         }
 
         private void OnCellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
         {
-            if (e.RowIndex < 0) return;
-            string col = grid.Columns[e.ColumnIndex].Name;
-            if (col != "colStatus" && col != "colStock") return;
+            if (e.RowIndex < 0 || grid.Columns[e.ColumnIndex].Name != "colStatus") return;
 
-            CatalogRow row = grid.Rows[e.RowIndex].DataBoundItem as CatalogRow;
+            PurchaseRequisitionRow row = grid.Rows[e.RowIndex].DataBoundItem as PurchaseRequisitionRow;
             if (row == null) return;
 
-            Color c = row.StockStatus == "OUT" ? Theme.Red : (row.StockStatus == "LOW" ? Theme.Warn : Theme.Ok);
-            e.CellStyle.ForeColor = c;
+            e.CellStyle.ForeColor = row.Status == "Approved" || row.Status == "Ordered" ? Theme.Ok
+                                  : row.Status == "Pending" ? Theme.Warn
+                                  : row.Status == "Held" ? Theme.Red : Theme.Muted;
             e.CellStyle.Font = Theme.FontBold;
         }
 
         // ==================================================================
         //  Data
         // ==================================================================
-        private CatalogRow Selected
+        private PurchaseRequisitionRow Selected
         {
             get
             {
                 if (grid.CurrentRow == null) return null;
-                return grid.CurrentRow.DataBoundItem as CatalogRow;
+                return grid.CurrentRow.DataBoundItem as PurchaseRequisitionRow;
             }
         }
 
-        private void LoadData()
+        public void LoadData()
         {
             try
             {
-                int keepId = Selected != null ? Selected.ProductId : 0;
+                int keepId = Selected != null ? Selected.PrId : 0;
+                grid.DataSource = PurchasingService.GetPurchaseRequisitions();
 
-                _all = InventoryService.GetStock();
-                LoadBrands();
-                UpdateBanner();
-                ApplyFilter(keepId);
-            }
-            catch (Exception ex)
-            {
-                ShowError(ex);
-            }
-        }
-
-        private void LoadBrands()
-        {
-            int keepBrand = cmbBrand.SelectedItem is Brand ? ((Brand)cmbBrand.SelectedItem).BrandId : 0;
-
-            _loading = true;
-            _brands = RequisitionService.GetBrands();
-
-            List<Brand> items = new List<Brand> { new Brand { BrandId = 0, BrandName = "All brands" } };
-            items.AddRange(_brands);
-
-            cmbBrand.Items.Clear();
-            foreach (Brand b in items) cmbBrand.Items.Add(b);
-
-            Brand pick = items.FirstOrDefault(b => b.BrandId == keepBrand) ?? items[0];
-            cmbBrand.SelectedItem = pick;
-            _loading = false;
-        }
-
-        private void ApplyFilter()
-        {
-            ApplyFilter(Selected != null ? Selected.ProductId : 0);
-        }
-
-        private void ApplyFilter(int keepProductId)
-        {
-            if (_loading) return;
-
-            IEnumerable<CatalogRow> q = _all;
-
-            Brand brand = cmbBrand.SelectedItem as Brand;
-            if (brand != null && brand.BrandId != 0) q = q.Where(r => r.BrandId == brand.BrandId);
-
-            string status = cmbStatus.SelectedItem as string;
-            if (!string.IsNullOrEmpty(status) && status != "All") q = q.Where(r => r.StockStatus == status);
-
-            string term = txtSearch.Text.Trim();
-            if (term.Length > 0)
-                q = q.Where(r => r.Product.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0
-                              || r.Sku.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0);
-
-            List<CatalogRow> list = q.ToList();
-            grid.DataSource = list;
-            lblCount.Text = list.Count + " of " + _all.Count + " products";
-
-            // keep the same product selected after a refresh / filter
-            if (keepProductId != 0)
-            {
-                foreach (DataGridViewRow r in grid.Rows)
+                if (keepId != 0)
                 {
-                    CatalogRow item = r.DataBoundItem as CatalogRow;
-                    if (item != null && item.ProductId == keepProductId)
+                    foreach (DataGridViewRow r in grid.Rows)
                     {
-                        r.Selected = true;
-                        grid.CurrentCell = r.Cells[0];
-                        break;
+                        PurchaseRequisitionRow item = r.DataBoundItem as PurchaseRequisitionRow;
+                        if (item != null && item.PrId == keepId)
+                        {
+                            r.Selected = true;
+                            grid.CurrentCell = r.Cells[0];
+                            break;
+                        }
                     }
                 }
             }
-
-            SetButtons();
+            catch (Exception ex) { ShowError(ex); }
         }
 
-        private void UpdateBanner()
+        private PurchaseRequisitionRow NeedSelection()
         {
-            int low = _all.Count(r => r.StockStatus == "LOW");
-            int out0 = _all.Count(r => r.StockStatus == "OUT");
-
-            if (low + out0 == 0)
-            {
-                root.RowStyles[2].Height = 0f;
-                lblBanner.Text = string.Empty;
-                return;
-            }
-
-            lblBanner.Text = string.Format("Low stock alert:  {0} item(s) at or below the reorder level, {1} item(s) out of stock. Request restocking before they run out.", low, out0);
-            root.RowStyles[2].Height = 38f;
-        }
-
-        private void SetButtons()
-        {
-            bool has = Selected != null;
-            btnEdit.Enabled = _canEdit && has;
-            btnStock.Enabled = _canEdit && has;
-            btnHistory.Enabled = has;
-            btnAdd.Enabled = _canEdit;
+            PurchaseRequisitionRow pr = Selected;
+            if (pr == null)
+                MessageBox.Show(this, "Select a purchase requisition first.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return pr;
         }
 
         // ==================================================================
         //  Button actions
         // ==================================================================
-        private void OnAdd(object sender, EventArgs e)
+        private void OnRefresh(object sender, EventArgs e)
         {
-            using (ProductDialog dlg = new ProductDialog(_brands, null))
+            LoadData();
+        }
+
+        // Reserve uses usp_IssReserve. A second copy of that math would count the same pairs twice.
+        private void OnReserveStock(object sender, EventArgs e)
+        {
+            using (ReserveStockDialog dlg = new ReserveStockDialog(_user, false))
+                dlg.ShowDialog(this);
+            LoadData();
+        }
+
+        private void OnViewItems(object sender, EventArgs e)
+        {
+            PurchaseRequisitionRow pr = NeedSelection();
+            if (pr == null) return;
+
+            try
             {
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;
-
-                try
+                List<PrItemRow> items = PurchasingService.GetPrItems(pr.PrId);
+                using (GridDialog dlg = new GridDialog("Items to buy - " + pr.PrNo,
+                    pr.PrNo + "  |  " + pr.RequisitionRef + "  |  " + pr.Branch + "  |  only the shortage is purchased",
+                    items, BuildItemColumns))
                 {
-                    int id = InventoryService.SaveProduct(0, dlg.BrandId, dlg.Sku, dlg.ProductNameValue,
-                        dlg.SizeValue, dlg.PriceValue, dlg.ReorderLevelValue, dlg.OpeningStock, _user);
-                    LoadDataAndSelect(id);
+                    dlg.ShowDialog(this);
                 }
-                catch (Exception ex) { ShowError(ex); }
             }
+            catch (Exception ex) { ShowError(ex); }
         }
 
-        private void OnEdit(object sender, EventArgs e)
+        private static void BuildItemColumns(DataGridView g)
         {
-            CatalogRow sel = Selected;
-            if (sel == null) return;
+            Theme.AddColumn(g, "colSku", "SKU", "Sku", 14);
+            Theme.AddColumn(g, "colBrand", "BRAND", "Brand", 14);
+            Theme.AddColumn(g, "colProduct", "PRODUCT", "Product", 26);
+            Theme.AddColumn(g, "colSize", "SIZE (US)", "Size", 9, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(g, "colReq", "REQUESTED", "RequestedQty", 11, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(g, "colRes", "FROM STOCK", "FreeQty", 11, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(g, "colShort", "TO BUY", "ShortQty", 9, null, true, DataGridViewContentAlignment.MiddleCenter);
+        }
 
-            using (ProductDialog dlg = new ProductDialog(_brands, sel))
+        // Approve the budget (paper 3.3 step 2)
+        private void OnApprove(object sender, EventArgs e)
+        {
+            PurchaseRequisitionRow pr = NeedSelection();
+            if (pr == null) return;
+            if (pr.Status != "Pending" && pr.Status != "Held")
             {
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;
-
-                try
-                {
-                    InventoryService.SaveProduct(sel.ProductId, dlg.BrandId, dlg.Sku, dlg.ProductNameValue,
-                        dlg.SizeValue, dlg.PriceValue, dlg.ReorderLevelValue, 0, _user);
-                    LoadDataAndSelect(sel.ProductId);
-                }
-                catch (Exception ex) { ShowError(ex); }
+                MessageBox.Show(this, "Only a pending or held purchase requisition can be approved.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
             }
-        }
 
-        private void OnStock(object sender, EventArgs e)
-        {
-            CatalogRow sel = Selected;
-            if (sel == null || !_canEdit) return;
+            string msg = pr.EstimatedBudget.HasValue
+                ? "Approve the budget of PHP " + pr.EstimatedBudget.Value.ToString("N2") + " (lowest complete supplier quotation) for " + pr.PrNo + "?"
+                : "No supplier has a price for every item yet, so there is no budget figure.\r\nAdd the supplier prices in the QUOTATIONS tab, or approve anyway?";
 
-            using (StockDialog dlg = new StockDialog(sel))
+            if (MessageBox.Show(this, msg, "Approve purchase", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+            try
             {
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;
-
-                try
-                {
-                    int newStock = InventoryService.AdjustStock(sel.ProductId, dlg.QtyChange, dlg.Reason, _user);
-                    LoadDataAndSelect(sel.ProductId);
-                    MessageBox.Show(this,
-                        string.Format("{0} (US {1}) now has {2} in stock.", sel.Product, sel.Size, newStock),
-                        "Stock updated", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                }
-                catch (Exception ex) { ShowError(ex); }
+                PurchasingService.DecidePr(pr.PrId, true, string.Empty, _user);
+                LoadData();
             }
+            catch (Exception ex) { ShowError(ex); }
         }
 
-        private void OnHistory(object sender, EventArgs e)
+        // Not approved: the purchase is held and the branch is told (paper 3.3 step 3)
+        private void OnHold(object sender, EventArgs e)
         {
-            CatalogRow sel = Selected;
-            if (sel == null) return;
+            PurchaseRequisitionRow pr = NeedSelection();
+            if (pr == null) return;
+            if (pr.Status != "Pending")
+            {
+                MessageBox.Show(this, "Only a pending purchase requisition can be put on hold.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
 
-            using (HistoryForm f = new HistoryForm(sel)) f.ShowDialog(this);
+            string reason = InputDialog.Ask(this, "Hold purchase", "Reason for holding " + pr.PrNo + " (the branch will see it):");
+            if (reason == null) return;
+            if (reason.Trim().Length == 0)
+            {
+                MessageBox.Show(this, "Enter a reason.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try
+            {
+                PurchasingService.DecidePr(pr.PrId, false, reason.Trim(), _user);
+                LoadData();
+            }
+            catch (Exception ex) { ShowError(ex); }
         }
 
-        private void LoadDataAndSelect(int productId)
+        // Compare the suppliers' prices, choose one and create the purchase order (paper 3.3 steps 4-5)
+        private void OnQuotes(object sender, EventArgs e)
         {
-            _all = InventoryService.GetStock();
-            LoadBrands();
-            UpdateBanner();
-            ApplyFilter(productId);
+            PurchaseRequisitionRow pr = NeedSelection();
+            if (pr == null) return;
+            if (pr.Status != "Approved")
+            {
+                MessageBox.Show(this, pr.Status == "Ordered"
+                    ? "A purchase order was already created for this purchase requisition."
+                    : "Approve the budget first. A purchase order can only be created from an approved purchase requisition.",
+                    "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try
+            {
+                List<QuoteRow> quotes = PurchasingService.GetQuotes(pr.PrId);
+                if (quotes.Count == 0)
+                {
+                    MessageBox.Show(this, "There are no suppliers yet. Open the SUPPLIERS tab to add them, then enter their prices in the QUOTATIONS tab.",
+                        "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                using (QuotesDialog dlg = new QuotesDialog(pr, quotes))
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                    PurchasingService.CreateOrderFromPr(pr.PrId, dlg.SupplierIdValue, _user);
+                }
+
+                LoadData();
+                MessageBox.Show(this, "The purchase order was created. Open the PURCHASE ORDERS tab to send it to the supplier.",
+                    "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                if (OrderCreated != null) OrderCreated(this, EventArgs.Empty);
+            }
+            catch (Exception ex) { ShowError(ex); }
         }
 
         private void ShowError(Exception ex)
@@ -433,277 +506,408 @@ namespace SolemateKicks
         }
     }
 
-    // ======================================================================
-    //  Add / edit product
-    // ======================================================================
-    public class ProductDialog : Form
+    /// <summary>
+    /// Picks an approved requisition. Reserve and release both go through PurchasingService,
+    /// which calls the single reserve procedure and the single release procedure.
+    /// </summary>
+    public class ReserveStockDialog : Form
     {
-        private readonly ComboBox _brand = new ComboBox();
-        private readonly TextBox _sku = new TextBox();
-        private readonly TextBox _name = new TextBox();
-        private readonly NumericUpDown _size = new NumericUpDown();
-        private readonly NumericUpDown _price = new NumericUpDown();
-        private readonly NumericUpDown _reorder = new NumericUpDown();
-        private readonly NumericUpDown _opening = new NumericUpDown();
+        private readonly AppUser _user;
+        private DataGridView grid;
 
-        public int BrandId { get { return ((Brand)_brand.SelectedItem).BrandId; } }
-        public string Sku { get { return _sku.Text.Trim(); } }
-        public string ProductNameValue { get { return _name.Text.Trim(); } }
-        public int SizeValue { get { return (int)_size.Value; } }
-        public decimal PriceValue { get { return _price.Value; } }
-        public int ReorderLevelValue { get { return (int)_reorder.Value; } }
-        public int OpeningStock { get { return (int)_opening.Value; } }
-
-        public ProductDialog(List<Brand> brands, CatalogRow existing)
+        public ReserveStockDialog(AppUser user, bool allowRelease = true)
         {
-            bool isNew = existing == null;
-
-            Text = isNew ? "Add product" : "Edit product";
-            ClientSize = new Size(480, isNew ? 440 : 390);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterParent;
-            BackColor = Theme.White;
-            Font = Theme.FontBody;
-
-            Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Red });
-
-            int y = 26;
-            AddRow("Brand", _brand, ref y);
-            _brand.DropDownStyle = ComboBoxStyle.DropDownList;
-            _brand.DisplayMember = "BrandName";
-            foreach (Brand b in brands) _brand.Items.Add(b);
-
-            AddRow("SKU", _sku, ref y);
-            _sku.MaxLength = 30;
-            AddRow("Product name", _name, ref y);
-            _name.MaxLength = 100;
-
-            AddRow("Size (US)", _size, ref y);
-            _size.Minimum = 1; _size.Maximum = 60; _size.Value = 8;
-
-            AddRow("Price (PHP)", _price, ref y);
-            _price.DecimalPlaces = 2; _price.Minimum = 0; _price.Maximum = 999999; _price.Increment = 50;
-
-            AddRow("Reorder level", _reorder, ref y);
-            _reorder.Minimum = 0; _reorder.Maximum = 9999; _reorder.Value = 5;
-
-            if (isNew)
-            {
-                AddRow("Opening stock", _opening, ref y);
-                _opening.Minimum = 0; _opening.Maximum = 99999; _opening.Value = 0;
-            }
-            else
-            {
-                _brand.SelectedItem = brands.FirstOrDefault(b => b.BrandId == existing.BrandId);
-                _sku.Text = existing.Sku;
-                _name.Text = existing.Product;
-                _size.Value = Math.Max(_size.Minimum, Math.Min(_size.Maximum, existing.Size));
-                _price.Value = Math.Max(_price.Minimum, Math.Min(_price.Maximum, existing.Price));
-                _reorder.Value = Math.Max(_reorder.Minimum, Math.Min(_reorder.Maximum, existing.ReorderLevel));
-            }
-            if (_brand.SelectedItem == null && _brand.Items.Count > 0) _brand.SelectedIndex = 0;
-
-            if (!isNew)
-            {
-                Label note = new Label
-                {
-                    Text = "To change the stock quantity, use STOCK IN / ADJUST.",
-                    Font = Theme.FontSmall,
-                    ForeColor = Theme.Muted,
-                    AutoSize = true,
-                    Location = new Point(20, y)
-                };
-                Controls.Add(note);
-                y += 28;
-            }
-
-            Button save = Theme.MakeButton("SAVE", 130, true, OnSave);
-            save.Location = new Point(330, ClientSize.Height - 58);
-            Button cancel = Theme.MakeButton("CANCEL", 110, false, null);
-            cancel.DialogResult = DialogResult.Cancel;
-            cancel.Location = new Point(210, ClientSize.Height - 58);
-
-            Controls.Add(save);
-            Controls.Add(cancel);
-            AcceptButton = save;
-            CancelButton = cancel;
-        }
-
-        private void AddRow(string label, Control input, ref int y)
-        {
-            Controls.Add(new Label { Text = label, Font = Theme.FontBold, AutoSize = true, Location = new Point(20, y + 4) });
-            input.Location = new Point(170, y);
-            input.Width = 290;
-            if (input is TextBox) ((TextBox)input).BorderStyle = BorderStyle.FixedSingle;
-            Controls.Add(input);
-            y += 44;
-        }
-
-        private void OnSave(object sender, EventArgs e)
-        {
-            string problem = null;
-            if (_brand.SelectedItem == null) problem = "Please choose a brand.";
-            else if (Sku.Length == 0) problem = "SKU is required.";
-            else if (ProductNameValue.Length == 0) problem = "Product name is required.";
-
-            if (problem != null)
-            {
-                MessageBox.Show(this, problem, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            DialogResult = DialogResult.OK;
-        }
-    }
-
-    // ======================================================================
-    //  Stock in / correction
-    // ======================================================================
-    public class StockDialog : Form
-    {
-        private readonly RadioButton _in = new RadioButton();
-        private readonly RadioButton _out = new RadioButton();
-        private readonly NumericUpDown _qty = new NumericUpDown();
-        private readonly TextBox _reason = new TextBox();
-        private readonly CatalogRow _row;
-
-        public int QtyChange
-        {
-            get { return _in.Checked ? (int)_qty.Value : -(int)_qty.Value; }
-        }
-
-        public string Reason { get { return _reason.Text.Trim(); } }
-
-        public StockDialog(CatalogRow row)
-        {
-            _row = row;
-
-            Text = "Stock in / adjust";
-            ClientSize = new Size(480, 390);
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterParent;
-            BackColor = Theme.White;
-            Font = Theme.FontBody;
-
-            Controls.Add(new Panel { Dock = DockStyle.Top, Height = 8, BackColor = Theme.Red });
-
-            Controls.Add(new Label
-            {
-                Text = string.Format("{0}  -  {1} (US {2})\r\nCurrent stock: {3}     Reorder at: {4}",
-                    row.Brand, row.Product, row.Size, row.Stock, row.ReorderLevel),
-                Font = Theme.FontBold,
-                AutoSize = false,
-                Location = new Point(20, 24),
-                Size = new Size(440, 48)
-            });
-
-            _in.Text = "Stock in (items received / added)";
-            _in.Checked = true;
-            _in.AutoSize = true;
-            _in.Location = new Point(20, 86);
-            _in.CheckedChanged += (s, e) => SuggestReason();
-
-            _out.Text = "Remove (correction, damaged, lost)";
-            _out.AutoSize = true;
-            _out.Location = new Point(20, 116);
-
-            Controls.Add(_in);
-            Controls.Add(_out);
-
-            Controls.Add(new Label { Text = "Quantity", Font = Theme.FontBold, AutoSize = true, Location = new Point(20, 164) });
-            _qty.Minimum = 1;
-            _qty.Maximum = 99999;
-            _qty.Value = 1;
-            _qty.Location = new Point(170, 160);
-            _qty.Width = 140;
-            Controls.Add(_qty);
-
-            Controls.Add(new Label { Text = "Reason", Font = Theme.FontBold, AutoSize = true, Location = new Point(20, 214) });
-            _reason.MaxLength = 100;
-            _reason.BorderStyle = BorderStyle.FixedSingle;
-            _reason.Location = new Point(170, 210);
-            _reason.Width = 290;
-            Controls.Add(_reason);
-            SuggestReason();
-
-            Button ok = Theme.MakeButton("CONFIRM", 130, true, OnOk);
-            ok.Location = new Point(330, 330);
-            Button cancel = Theme.MakeButton("CANCEL", 110, false, null);
-            cancel.DialogResult = DialogResult.Cancel;
-            cancel.Location = new Point(210, 330);
-
-            Controls.Add(ok);
-            Controls.Add(cancel);
-            AcceptButton = ok;
-            CancelButton = cancel;
-        }
-
-        private void SuggestReason()
-        {
-            string a = "Stock received";
-            string b = "Stock correction";
-            string current = _reason.Text.Trim();
-            if (current.Length == 0 || current == a || current == b)
-                _reason.Text = _in.Checked ? a : b;
-        }
-
-        private void OnOk(object sender, EventArgs e)
-        {
-            if (Reason.Length == 0)
-            {
-                MessageBox.Show(this, "Please enter a reason.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            if (_out.Checked && (int)_qty.Value > _row.Stock)
-            {
-                MessageBox.Show(this, "You cannot remove more than the current stock (" + _row.Stock + ").",
-                    "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            DialogResult = DialogResult.OK;
-        }
-    }
-
-    // ======================================================================
-    //  Stock history of one product
-    // ======================================================================
-    public class HistoryForm : Form
-    {
-        public HistoryForm(CatalogRow row)
-        {
-            Text = "Stock history";
-            ClientSize = new Size(900, 520);
-            MinimumSize = new Size(700, 400);
+            _user = user;
+            Text = "Reserve stock";
+            ClientSize = new Size(860, 460);
+            MinimumSize = new Size(700, 380);
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.Canvas;
             Font = Theme.FontBody;
+            ShowInTaskbar = false;
+
+            Label hint = new Label
+            {
+                Text = allowRelease
+                    ? "Reserve holds free stock. Release sends those pairs to the branch and drops central stock. A line already issued or already released is refused."
+                    : "Reserve holds free stock for the approved requisition. A purchase requisition is created for the shortage. Releasing to the branch is done in Inventory.",
+                Dock = DockStyle.Top,
+                Height = 44,
+                Padding = new Padding(12, 10, 12, 0),
+                Font = Theme.FontBold,
+                ForeColor = Theme.Ink
+            };
+
+            grid = new DataGridView();
+            Theme.StyleGrid(grid);
+            Theme.AddColumn(grid, "rRef", "REQUISITION", "RefNo", 18f);
+            Theme.AddColumn(grid, "rBranch", "BRANCH", "Branch", 16f);
+            Theme.AddColumn(grid, "rDate", "DATE", "DateCreated", 18f, "yyyy-MM-dd HH:mm");
+            Theme.AddColumn(grid, "rBy", "REQUESTED BY", "RequestedBy", 18f);
+            Theme.AddColumn(grid, "rReq", "REQUESTED", "Requested", 10f, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "rRes", "RESERVED", "Reserved", 10f, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "rIss", "ISSUED", "Issued", 10f, null, true, DataGridViewContentAlignment.MiddleCenter);
+
+            Button btnReserve = Theme.MakeButton("RESERVE", 120, true, OnReserve);
+            Button btnRelease = Theme.MakeButton("RELEASE", 120, false, OnRelease);
+            Button btnClose = Theme.MakeButton("CLOSE", 100, false, delegate { Close(); });
+            FlowLayoutPanel bottom = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 52,
+                FlowDirection = FlowDirection.RightToLeft,
+                BackColor = Theme.White,
+                Padding = new Padding(8, 8, 8, 0)
+            };
+            bottom.Controls.Add(btnClose);
+            if (allowRelease) bottom.Controls.Add(btnRelease);
+            bottom.Controls.Add(btnReserve);
 
             Panel card = Theme.MakeCard(new Padding(10));
-            DataGridView grid = new DataGridView();
+            card.Controls.Add(grid);
+
+            Controls.Add(card);
+            Controls.Add(bottom);
+            Controls.Add(hint);
+            CancelButton = btnClose;
+            Load += delegate { Reload(); };
+        }
+
+        private void Reload()
+        {
+            try
+            {
+                int keep = Selected == null ? 0 : Selected.RequisitionId;
+                grid.DataSource = PurchasingService.GetRequisitionsToFill();
+                if (keep == 0) return;
+                foreach (DataGridViewRow row in grid.Rows)
+                {
+                    IssueRequisitionRow item = row.DataBoundItem as IssueRequisitionRow;
+                    if (item != null && item.RequisitionId == keep)
+                    {
+                        row.Selected = true;
+                        grid.CurrentCell = row.Cells[0];
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private IssueRequisitionRow Selected
+        {
+            get { return grid.CurrentRow == null ? null : grid.CurrentRow.DataBoundItem as IssueRequisitionRow; }
+        }
+
+        private void OnReserve(object sender, EventArgs e)
+        {
+            IssueRequisitionRow row = Selected;
+            if (row == null)
+            {
+                MessageBox.Show(this, "Select a requisition first.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try
+            {
+                ReserveResult res = PurchasingService.ReserveStock(row.RequisitionId, _user);
+                string msg = res.Reserved + " pair(s) newly reserved for " + row.RefNo + ".";
+                if (res.ShortLines > 0)
+                    msg += "\r\n\r\n" + res.ShortLines + " item(s) are still short. A purchase requisition now lists those pairs.";
+                MessageBox.Show(this, msg, "Reserve stock", MessageBoxButtons.OK,
+                    res.ShortLines > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                Reload();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Reload();
+            }
+        }
+
+        private void OnRelease(object sender, EventArgs e)
+        {
+            IssueRequisitionRow row = Selected;
+            if (row == null)
+            {
+                MessageBox.Show(this, "Select a requisition first.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try
+            {
+                ReleaseResult res = PurchasingService.ReleaseToBranch(row.RequisitionId, _user);
+                string msg = res.Released + " pair(s) released to " + row.Branch + " for " + res.RefNo + ". Central stock was reduced.";
+                msg += res.Closed
+                    ? "\r\n\r\nThe requisition is now closed."
+                    : "\r\n\r\nSome approved pairs are still outstanding.";
+                MessageBox.Show(this, msg, "Release to branch", MessageBoxButtons.OK,
+                    res.Closed ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                Reload();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Reload();
+            }
+        }
+    }
+
+    // ======================================================================
+    //  Tab 2: purchase orders
+    //  Head (who is also the Owner and the purchasing officer): send the written PO to the supplier, or cancel it before it is sent.
+    //  Everyone else: view only.  (The Manager receives the delivery in the Delivery module.)
+    // ======================================================================
+    public class PurchaseOrdersPanel : UserControl
+    {
+        private readonly AppUser _user = Session.CurrentUser;
+        private readonly bool _isHead;
+
+        private DataGridView grid;
+
+        public PurchaseOrdersPanel()
+        {
+            _isHead = _user != null && _user.Role == Roles.Head;
+
+            Dock = DockStyle.Fill;
+            BackColor = Theme.Canvas;
+            Font = Theme.FontBody;
+
+            BuildUi();
+        }
+
+        private void BuildUi()
+        {
+            TableLayoutPanel root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 2,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56f));   // toolbar
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // grid
+
+            root.Controls.Add(BuildToolbar(), 0, 0);
+            root.Controls.Add(BuildContent(), 0, 1);
+            Controls.Add(root);
+        }
+
+        private Control BuildToolbar()
+        {
+            FlowLayoutPanel flow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.White,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                Padding = new Padding(8, 9, 0, 0),
+                Margin = new Padding(0)
+            };
+
+            flow.Controls.Add(Theme.MakeButton("VIEW ITEMS", 120, false, OnViewItems));
+            if (_isHead)
+            {
+                flow.Controls.Add(Theme.MakeButton("SEND PO TO SUPPLIER", 210, true, OnSend));
+                flow.Controls.Add(Theme.MakeButton("CANCEL PO", 120, false, OnCancel));
+            }
+            flow.Controls.Add(Theme.MakeButton("REFRESH", 100, false, OnRefresh));
+            foreach (Control c in flow.Controls) c.Margin = new Padding(4, 0, 4, 0);
+            return flow;
+        }
+
+        private Control BuildContent()
+        {
+            Panel card = Theme.MakeCard(new Padding(10));
+
+            grid = new DataGridView();
             Theme.StyleGrid(grid);
-            Theme.AddColumn(grid, "colDate", "DATE", "DateCreated", 20, "g");
-            Theme.AddColumn(grid, "colChange", "CHANGE", "QtyChange", 10, "+#;-#;0", true, DataGridViewContentAlignment.MiddleRight);
-            Theme.AddColumn(grid, "colAfter", "STOCK AFTER", "StockAfter", 12, null, true, DataGridViewContentAlignment.MiddleRight);
-            Theme.AddColumn(grid, "colReason", "REASON", "Reason", 36);
-            Theme.AddColumn(grid, "colBy", "BY", "ByUser", 22);
+            Theme.AddColumn(grid, "colPo", "PO NO.", "PoNo", 13);
+            Theme.AddColumn(grid, "colDate", "DATE", "DateCreated", 12, "g");
+            Theme.AddColumn(grid, "colSupplier", "SUPPLIER", "Supplier", 18);
+            Theme.AddColumn(grid, "colPr", "PURCHASE REQ.", "PrNo", 13);
+            Theme.AddColumn(grid, "colReq", "REQUISITION", "RequisitionRef", 13);
+            Theme.AddColumn(grid, "colTerms", "PAYMENT TERMS", "PaymentTerms", 13);
+            Theme.AddColumn(grid, "colSent", "SENT TO SUPPLIER", "DateSent", 13, "g", true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "colExp", "EXPECTED", "ExpectedDate", 10, "d", true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "colStatus", "STATUS", "Status", 9, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(grid, "colTotal", "TOTAL (PHP)", "Total", 12, "N2", true, DataGridViewContentAlignment.MiddleRight);
+
+            grid.CellFormatting += OnCellFormatting;
+            grid.CellDoubleClick += delegate (object s, DataGridViewCellEventArgs e) { if (e.RowIndex >= 0) OnViewItems(null, EventArgs.Empty); };
 
             card.Controls.Add(grid);
-            card.Controls.Add(Theme.MakeSectionTitle(string.Format("{0} - {1} (US {2})", row.Brand, row.Product, row.Size)));
-            Controls.Add(card);
+            card.Controls.Add(Theme.MakeSectionTitle("Purchase orders"));
+            return card;
+        }
 
-            Shown += (s, e) =>
+        private void OnCellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.RowIndex < 0 || grid.Columns[e.ColumnIndex].Name != "colStatus") return;
+
+            PurchaseOrderRow row = grid.Rows[e.RowIndex].DataBoundItem as PurchaseOrderRow;
+            if (row == null) return;
+
+            e.CellStyle.ForeColor = row.Status == "Received" ? Theme.Ok
+                                  : row.Status == "Ordered" ? Theme.Warn : Theme.Muted;
+            e.CellStyle.Font = Theme.FontBold;
+        }
+
+        // ==================================================================
+        //  Data
+        // ==================================================================
+        private PurchaseOrderRow Selected
+        {
+            get
             {
-                try { grid.DataSource = InventoryService.GetMovements(row.ProductId); }
-                catch (Exception ex)
+                if (grid.CurrentRow == null) return null;
+                return grid.CurrentRow.DataBoundItem as PurchaseOrderRow;
+            }
+        }
+
+        public void LoadData()
+        {
+            try
+            {
+                int keepId = Selected != null ? Selected.PurchaseOrderId : 0;
+                grid.DataSource = PurchasingService.GetPurchaseOrders();
+
+                if (keepId != 0)
                 {
-                    MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    foreach (DataGridViewRow r in grid.Rows)
+                    {
+                        PurchaseOrderRow item = r.DataBoundItem as PurchaseOrderRow;
+                        if (item != null && item.PurchaseOrderId == keepId)
+                        {
+                            r.Selected = true;
+                            grid.CurrentCell = r.Cells[0];
+                            break;
+                        }
+                    }
                 }
-            };
+            }
+            catch (Exception ex) { ShowError(ex); }
+        }
+
+        private PurchaseOrderRow NeedSelection()
+        {
+            PurchaseOrderRow po = Selected;
+            if (po == null)
+                MessageBox.Show(this, "Select a purchase order first.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return po;
+        }
+
+        // ==================================================================
+        //  Button actions
+        // ==================================================================
+        private void OnRefresh(object sender, EventArgs e)
+        {
+            LoadData();
+        }
+
+        private void OnViewItems(object sender, EventArgs e)
+        {
+            PurchaseOrderRow po = NeedSelection();
+            if (po == null) return;
+
+            try
+            {
+                List<PoItemRow> items = PurchasingService.GetOrderItems(po.PurchaseOrderId);
+                using (GridDialog dlg = new GridDialog("Purchase order " + po.PoNo,
+                    po.PoNo + "  |  " + po.Supplier + "  |  PHP " + po.Total.ToString("N2"),
+                    items, BuildPoItemColumns))
+                {
+                    dlg.ShowDialog(this);
+                }
+            }
+            catch (Exception ex) { ShowError(ex); }
+        }
+
+        private static void BuildPoItemColumns(DataGridView g)
+        {
+            Theme.AddColumn(g, "colSku", "SKU", "Sku", 14);
+            Theme.AddColumn(g, "colBrand", "BRAND", "Brand", 14);
+            Theme.AddColumn(g, "colProduct", "PRODUCT", "Product", 24);
+            Theme.AddColumn(g, "colSize", "SIZE (US)", "Size", 9, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(g, "colQty", "QTY", "Quantity", 8, null, true, DataGridViewContentAlignment.MiddleCenter);
+            Theme.AddColumn(g, "colCost", "UNIT COST", "UnitCost", 12, "N2", true, DataGridViewContentAlignment.MiddleRight);
+            Theme.AddColumn(g, "colTotal", "AMOUNT", "LineTotal", 12, "N2", true, DataGridViewContentAlignment.MiddleRight);
+        }
+
+        // Send PO: make the written purchase order, open an email to the supplier, then record that it was sent
+        private void OnSend(object sender, EventArgs e)
+        {
+            PurchaseOrderRow po = NeedSelection();
+            if (po == null) return;
+            if (po.Status != "Ordered" || po.DateSent.HasValue)
+            {
+                MessageBox.Show(this, po.DateSent.HasValue
+                    ? "This purchase order was already sent to the supplier."
+                    : "Only a purchase order with status Ordered can be sent.",
+                    "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            try
+            {
+                PoPrintHeader header = PurchasingService.GetPrintHeader(po.PurchaseOrderId);
+                List<PoItemRow> items = PurchasingService.GetOrderItems(po.PurchaseOrderId);
+
+                string path = PoPrinter.Save(header, items, _user.FullName);
+                PoPrinter.Open(path);
+
+                bool hasEmail = !string.IsNullOrEmpty(header.SupplierEmail);
+                if (hasEmail) PoPrinter.OpenEmail(header, _user.FullName);
+
+                string msg = "The written purchase order was saved here:\r\n" + path + "\r\n\r\n"
+                    + (hasEmail
+                        ? "A new email to " + header.SupplierEmail + " was opened. Print the order to PDF from the browser and attach it to the email, then send it.\r\n\r\n"
+                        : "This supplier has no email address. Print the order and send it another way.\r\n\r\n")
+                    + "Was the purchase order sent to the supplier?";
+
+                if (MessageBox.Show(this, msg, "Send purchase order", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+
+                SendResult r = PurchasingService.SendOrder(po.PurchaseOrderId, _user);
+                LoadData();
+
+                MessageBox.Show(this, "The purchase order was recorded as sent.\r\nExpected delivery " + r.DeliveryRef
+                    + (r.ExpectedDate.HasValue ? " on " + r.ExpectedDate.Value.ToString("MMMM d, yyyy") : "")
+                    + ". The Manager will receive it in the Delivery module.",
+                    "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex) { ShowError(ex); }
+        }
+
+        private void OnCancel(object sender, EventArgs e)
+        {
+            PurchaseOrderRow po = NeedSelection();
+            if (po == null) return;
+            if (po.Status != "Ordered" || po.DateSent.HasValue)
+            {
+                MessageBox.Show(this, "Only a purchase order that was not sent yet can be cancelled.", "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            if (MessageBox.Show(this, "Cancel purchase order " + po.PoNo + "?\r\nThe purchase requisition goes back to Approved so you can choose another supplier.",
+                    "Cancel purchase order", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+
+            try
+            {
+                PurchasingService.CancelOrder(po.PurchaseOrderId, _user);
+                LoadData();
+            }
+            catch (Exception ex) { ShowError(ex); }
+        }
+
+        private void ShowError(Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Solemate", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 }
